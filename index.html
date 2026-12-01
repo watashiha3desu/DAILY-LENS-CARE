@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f7f5">
+  <title>コンタクトレンズ管理</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="js/storage.js" defer></script>
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <main class="page-shell">
+    <header class="page-header">
+      <div>
+        <p class="eyebrow">DAILY LENS CARE</p>
+        <h1>コンタクトレンズ管理</h1>
+        <p class="lead">交換期限と今日の着用時間を、ひと目で確認。</p>
+      </div>
+      <div class="today-chip" id="today-label" aria-live="polite"></div>
+    </header>
+
+    <section class="status-card" aria-labelledby="status-heading">
+      <div class="status-copy">
+        <p class="eyebrow">現在の状態</p>
+        <h2 id="status-heading">取り外し中</h2>
+        <p id="status-detail">装着を開始すると、着用時間を計測します。</p>
+      </div>
+      <span class="status-indicator" id="status-indicator" aria-hidden="true"></span>
+      <button class="button button-primary status-action" id="toggle-wear" type="button">装着を開始</button>
+    </section>
+
+    <section class="alerts" id="alerts" aria-live="polite" aria-label="警告"></section>
+
+    <section class="info-grid" aria-label="レンズの状態">
+      <article class="info-card">
+        <div class="card-heading"><span class="card-icon" aria-hidden="true">◷</span><h2>交換期限</h2></div>
+        <p class="metric" id="remaining-time">—</p>
+        <p class="muted" id="expiry-date">開封日を記録してください</p>
+        <p class="small-note" id="opened-date">開封日：未記録</p>
+      </article>
+      <article class="info-card">
+        <div class="card-heading"><span class="card-icon" aria-hidden="true">◉</span><h2>本日の着用時間</h2></div>
+        <p class="metric" id="wear-time">0時間 0分</p>
+        <p class="muted" id="wear-limit-copy">上限：8時間</p>
+        <div class="progress-track" role="progressbar" aria-label="本日の着用時間" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="wear-progress"><span></span></div>
+        <p class="small-note cumulative-note" id="total-wear-time">累積着用時間：0時間 0分</p>
+        <button class="text-button" id="reset-wear" type="button">本日の着用時間をリセット</button>
+      </article>
+    </section>
+
+    <section class="settings-card" aria-labelledby="settings-heading">
+      <div class="section-heading">
+        <div><p class="eyebrow">あなたのレンズに合わせて設定</p><h2 id="settings-heading">記録と設定</h2></div>
+      </div>
+      <div class="settings-grid">
+        <label class="field">
+          <span>開封日時</span>
+          <input id="opened-at-input" type="datetime-local">
+          <small>入力した日時を開封日として記録します。</small>
+        </label>
+        <label class="field">
+          <span>交換周期（日）</span>
+          <input id="cycle-days-input" type="number" min="1" max="365" step="1" value="14" inputmode="numeric">
+          <small>開封日から交換期限を自動計算します。</small>
+        </label>
+        <label class="field">
+          <span>1日の着用上限（時間）</span>
+          <input id="wear-limit-input" type="number" min="1" max="24" step="0.5" value="8" inputmode="decimal">
+          <small>取り外すと着用時間が確定します。</small>
+        </label>
+      </div>
+      <div class="form-actions">
+        <button class="button button-secondary" id="save-settings" type="button">設定を保存</button>
+        <button class="text-button" id="reset-opened" type="button">開封日時をリセット</button>
+      </div>
+      <p class="form-feedback" id="settings-feedback" role="status" aria-live="polite"></p>
+      <p class="safety-note">交換周期や着用時間は製品説明書・眼科医の指示に従って設定してください。このページの表示は医療上の判断に代わるものではありません。</p>
+    </section>
+
+    <footer><span>データはこのブラウザ内に保存されます。</span><span>第1版 · ESP32通信なし</span></footer>
+  </main>
+</body>
+</html>

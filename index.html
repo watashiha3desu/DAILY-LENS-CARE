@@ -9,17 +9,45 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
   <script src="js/supabase-client.js" defer></script>
   <script src="js/storage.js" defer></script>
+  <script src="js/auth.js" defer></script>
   <script src="js/app.js" defer></script>
 </head>
 <body>
   <main class="page-shell">
+    <section class="auth-card" id="auth-panel" aria-labelledby="auth-heading">
+      <p class="eyebrow">YOUR PRIVATE LENS RECORD</p>
+      <h1 id="auth-heading">ログイン</h1>
+      <p class="lead">アカウントにログインすると、レンズの記録を読み込みます。</p>
+      <form id="auth-form" class="auth-form">
+        <label class="field">
+          <span>メールアドレス</span>
+          <input id="auth-email" type="email" autocomplete="email" required>
+        </label>
+        <label class="field">
+          <span>パスワード</span>
+          <input id="auth-password" type="password" autocomplete="current-password" minlength="6" required>
+          <small>新規登録の場合は6文字以上で入力してください。</small>
+        </label>
+        <div class="auth-actions">
+          <button class="button button-primary" id="login-button" type="submit">ログイン</button>
+          <button class="button button-secondary" id="signup-button" type="button">新規登録</button>
+        </div>
+      </form>
+      <p class="form-feedback" id="auth-feedback" role="status" aria-live="polite"></p>
+      <button class="text-button" id="auth-logout-button" type="button" hidden>このアカウントからログアウト</button>
+    </section>
+
+    <div id="app-content" hidden>
     <header class="page-header">
       <div>
         <p class="eyebrow">DAILY LENS CARE</p>
         <h1>コンタクトレンズ管理</h1>
         <p class="lead">交換期限と今日の着用時間を、ひと目で確認。</p>
       </div>
-      <div class="today-chip" id="today-label" aria-live="polite"></div>
+      <div class="header-tools">
+        <div class="today-chip" id="today-label" aria-live="polite"></div>
+        <div class="session-tools"><span id="account-email"></span><button class="text-button" id="logout-button" type="button">ログアウト</button></div>
+      </div>
     </header>
 
     <section class="status-card" aria-labelledby="status-heading">
@@ -80,7 +108,8 @@
       <p class="safety-note">交換周期や着用時間は製品説明書・眼科医の指示に従って設定してください。このページの表示は医療上の判断に代わるものではありません。</p>
     </section>
 
-    <footer><span>データはこのブラウザ内に保存されます。</span><span>第1版 · ESP32通信なし</span></footer>
+    <footer><span>レンズの記録はアカウントごとにSupabaseへ保存されます。</span><span>ESP32通信なし</span></footer>
+    </div>
   </main>
 </body>
 </html>

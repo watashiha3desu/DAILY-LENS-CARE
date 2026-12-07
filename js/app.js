@@ -1,5 +1,9 @@
 (function () {
-  const state = window.LensStorage.load();
+  let state = window.LensStorage.createDefaultState();
+  let activeUser = null;
+  let stateReady = false;
+  let loadingUserId = null;
+  let loadToken = 0;
   const $ = (id) => document.getElementById(id);
   const elements = {
     today: $('today-label'), statusCard: document.querySelector('.status-card'),
@@ -159,10 +163,79 @@
     elements.progress.classList.toggle('is-warning', percent >= 75 && percent < 100);
     elements.progress.classList.toggle('is-danger', percent >= 100);
     renderAlerts(now, wornMs);
-    window.LensStorage.save(state);
+    window.LensStorage.saveLocal(state, activeUser);
   }
 
-  elements.toggle.addEventListener('click', () => {
+  async function saveToCloud(successMessage) {
+    window.LensStorage.saveLocal(state, activeUser);
+    try {
+      await window.LensStorage.saveForUser(state, activeUser);
+      showFeedback(successMessage);
+    } catch (error) {
+      console.error('Supabaseへの保存に失敗しました。', error);
+      showFeedback('クラウドに保存できませんでした。通信状態とRLSポリシーを確認してください。', true);
+    }
+  }
+
+  function populateSettings() {
+    elements.cycleInput.value = state.cycleDays;
+    elements.limitInput.value = state.dailyLimitHours;
+    elements.openedInput.value = state.openedAt
+      ? toLocalInputValue(new Date(state.openedAt)) : '';
+  }
+
+  async function handleAuthState(event) {
+    const user = event.detail?.user ?? null;
+    const authPanel = $('auth-panel');
+    const appContent = $('app-content');
+
+    if (!user) {
+      loadToken += 1;
+      activeUser = null;
+      stateReady = false;
+      loadingUserId = null;
+      appContent.hidden = true;
+      authPanel.hidden = false;
+      $('auth-logout-button').hidden = true;
+      return;
+    }
+
+    if (stateReady && activeUser?.id === user.id) return;
+    if (loadingUserId === user.id) return;
+
+    const thisLoad = ++loadToken;
+    loadingUserId = user.id;
+    activeUser = user;
+    stateReady = false;
+    appContent.hidden = true;
+    authPanel.hidden = false;
+    $('auth-feedback').textContent = 'Supabaseから記録を読み込んでいます…';
+    $('auth-feedback').classList.remove('is-error');
+
+    try {
+      state = await window.LensStorage.loadForUser(user);
+      if (thisLoad !== loadToken) return;
+      populateSettings();
+      $('account-email').textContent = user.email || 'ログイン中';
+      stateReady = true;
+      loadingUserId = null;
+      $('auth-logout-button').hidden = true;
+      authPanel.hidden = true;
+      appContent.hidden = false;
+      showFeedback('');
+      render();
+    } catch (error) {
+      if (thisLoad !== loadToken) return;
+      console.error('Supabaseから記録を読み込めませんでした。', error);
+      loadingUserId = null;
+      $('auth-feedback').textContent = `記録を読み込めませんでした：${error.message}`;
+      $('auth-feedback').classList.add('is-error');
+      $('auth-logout-button').hidden = false;
+    }
+  }
+
+  elements.toggle.addEventListener('click', async () => {
+    if (!stateReady) return;
     rollToToday();
     if (state.isWearing && state.wearStartedAt) {
       // 日付をまたいだ装着分は、本日分と前日分に分けて計算します。
@@ -179,9 +252,11 @@
       state.wearStartedAt = new Date().toISOString();
     }
     render();
+    await saveToCloud('着脱状態をクラウドに保存しました。');
   });
 
-  $('save-settings').addEventListener('click', () => {
+  $('save-settings').addEventListener('click', async () => {
+    if (!stateReady) return;
     showFeedback('');
     const days = Number(elements.cycleInput.value);
     const hours = Number(elements.limitInput.value);
@@ -201,11 +276,11 @@
     state.dailyLimitHours = hours;
     state.openedAt = elements.openedInput.value ? new Date(elements.openedInput.value).toISOString() : null;
     render();
-    const saved = window.LensStorage.save(state);
-    showFeedback(saved ? '設定を保存しました。交換期限と着用上限を更新しました。' : '保存できませんでした。ブラウザの保存領域を確認してください。', !saved);
+    await saveToCloud('設定をSupabaseに保存しました。');
   });
 
-  $('reset-wear').addEventListener('click', () => {
+  $('reset-wear').addEventListener('click', async () => {
+    if (!stateReady) return;
     const now = new Date();
     // 計測中にリセットしても、それまでの時間は累積記録へ残します。
     if (state.isWearing && state.wearStartedAt) {
@@ -215,20 +290,17 @@
     state.todayWearMs = 0;
     state.wearDate = dateKey(now);
     render();
-    showFeedback('本日の着用時間をリセットしました。');
+    await saveToCloud('本日の着用時間をリセットしてSupabaseに保存しました。');
   });
 
-  $('reset-opened').addEventListener('click', () => {
+  $('reset-opened').addEventListener('click', async () => {
+    if (!stateReady) return;
     state.openedAt = null;
     elements.openedInput.value = '';
     render();
-    showFeedback('開封日時をリセットしました。');
+    await saveToCloud('開封日時をリセットしてSupabaseに保存しました。');
   });
 
-  // 保存済みの設定を入力欄に戻します。
-  elements.cycleInput.value = state.cycleDays;
-  elements.limitInput.value = state.dailyLimitHours;
-  if (state.openedAt) elements.openedInput.value = toLocalInputValue(new Date(state.openedAt));
-  render();
+  window.addEventListener('lens-auth-state', handleAuthState);
   window.setInterval(render, 1000);
 })();

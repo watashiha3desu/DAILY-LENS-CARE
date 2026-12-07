@@ -1,43 +1,156 @@
 /*
- * 保存先を画面表示から切り離した小さな保管庫です。
- * 将来Supabaseを使う場合は、このAPIを同じ形で置き換えられます。
+ * 画面の状態と保存先を分ける保管庫です。
+ * Supabaseを読めないときは同期を失敗として扱い、別ユーザーの記録を表示しません。
  */
 (function () {
-  const STORAGE_KEY = 'lens-care-state-v1';
+  const LEGACY_KEY = 'lens-care-state-v1';
+  const LEGACY_OWNER_KEY = 'lens-care-legacy-owner-v1';
+  const USER_KEY_PREFIX = 'lens-care-user-v1:';
+  const TABLE_NAME = 'lens_state';
 
-  const defaultState = {
-    openedAt: null,
-    cycleDays: 14,
-    isWearing: false,
-    wearStartedAt: null,
-    todayWearMs: 0,
-    totalWearMs: 0,
-    wearDate: null,
-    dailyLimitHours: 8
-  };
+  function createDefaultState() {
+    return {
+      openedAt: null,
+      cycleDays: 14,
+      isWearing: false,
+      wearStartedAt: null,
+      todayWearMs: 0,
+      totalWearMs: 0,
+      wearDate: null,
+      dailyLimitHours: 8
+    };
+  }
 
-  function load() {
+  function normalizeState(value) {
+    const state = { ...createDefaultState(), ...(value || {}) };
+    state.cycleDays = Number(state.cycleDays) || 14;
+    state.dailyLimitHours = Number(state.dailyLimitHours) || 8;
+    state.todayWearMs = Math.max(0, Number(state.todayWearMs) || 0);
+    state.totalWearMs = Math.max(0, Number(state.totalWearMs) || 0);
+    state.isWearing = Boolean(state.isWearing && state.wearStartedAt);
+    if (!state.isWearing) state.wearStartedAt = null;
+    return state;
+  }
+
+  function readLocal(key) {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (!saved) return { ...defaultState };
-      const parsed = JSON.parse(saved);
-      // 古い・壊れた値があっても画面が停止しないよう、初期値と合成します。
-      return { ...defaultState, ...parsed };
+      const saved = localStorage.getItem(key);
+      return saved ? normalizeState(JSON.parse(saved)) : null;
     } catch (error) {
-      console.warn('保存データを読み込めませんでした。初期値で開始します。', error);
-      return { ...defaultState };
+      console.warn('ブラウザー内の記録を読み込めませんでした。', error);
+      return null;
     }
   }
 
-  function save(state) {
+  function writeLocal(state, key) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(key, JSON.stringify(state));
       return true;
     } catch (error) {
-      console.error('データを保存できませんでした。', error);
+      console.warn('ブラウザー内の控えを保存できませんでした。', error);
       return false;
     }
   }
 
-  window.LensStorage = { load, save };
+  function stateFromRow(row) {
+    return normalizeState({
+      openedAt: row.opened_at,
+      cycleDays: row.cycle_days,
+      isWearing: row.is_wearing,
+      wearStartedAt: row.wear_started_at,
+      todayWearMs: row.today_wear_ms,
+      totalWearMs: row.total_wear_ms,
+      wearDate: row.wear_date,
+      dailyLimitHours: row.daily_limit_hours
+    });
+  }
+
+  function rowFromState(state, userId) {
+    return {
+      user_id: userId,
+      opened_at: state.openedAt,
+      cycle_days: state.cycleDays,
+      is_wearing: state.isWearing,
+      wear_started_at: state.wearStartedAt,
+      today_wear_ms: Math.round(state.todayWearMs),
+      total_wear_ms: Math.round(state.totalWearMs),
+      wear_date: state.wearDate,
+      daily_limit_hours: state.dailyLimitHours,
+      updated_at: new Date().toISOString()
+    };
+  }
+
+  function userCacheKey(userId) {
+    return `${USER_KEY_PREFIX}${userId}`;
+  }
+
+  async function saveForUser(state, user) {
+    if (!window.lensSupabase || !user?.id) {
+      throw new Error('Supabaseにログインしていません。');
+    }
+
+    const safeState = normalizeState(state);
+    const { error } = await window.lensSupabase
+      .from(TABLE_NAME)
+      .upsert(rowFromState(safeState, user.id), { onConflict: 'user_id' });
+
+    if (error) throw error;
+    writeLocal(safeState, userCacheKey(user.id));
+    return safeState;
+  }
+
+  async function loadForUser(user) {
+    if (!window.lensSupabase || !user?.id) {
+      throw new Error('Supabaseにログインしていません。');
+    }
+
+    const { data: row, error } = await window.lensSupabase
+      .from(TABLE_NAME)
+      .select('*')
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    const legacyOwner = localStorage.getItem(LEGACY_OWNER_KEY);
+    const legacyExists = localStorage.getItem(LEGACY_KEY) !== null;
+
+    if (row) {
+      const state = stateFromRow(row);
+      // 以前からある全ブラウザー共通の記録を、最初にログインした人以外へ渡さない目印です。
+      if (legacyExists && !legacyOwner) {
+        localStorage.setItem(LEGACY_OWNER_KEY, user.id);
+      }
+      writeLocal(state, userCacheKey(user.id));
+      return state;
+    }
+
+    // クラウドに行がない場合は、同じユーザーの控えを優先します。
+    let state = readLocal(userCacheKey(user.id));
+    // 最初にログインしたユーザーにだけ、旧localStorageデータの移行権を割り当てます。
+    const shouldClaimLegacy = Boolean(legacyExists && !legacyOwner);
+    if (!state && legacyExists && (!legacyOwner || legacyOwner === user.id)) {
+      state = readLocal(LEGACY_KEY);
+    }
+    if (!state) state = createDefaultState();
+
+    // 初回だけ既存のlocalStorage記録をクラウドへ移し、その後はクラウドを正本にします。
+    const savedState = await saveForUser(state, user);
+    if (shouldClaimLegacy) {
+      localStorage.setItem(LEGACY_OWNER_KEY, user.id);
+    }
+    return savedState;
+  }
+
+  function saveLocal(state, user) {
+    if (!user?.id) return false;
+    return writeLocal(normalizeState(state), userCacheKey(user.id));
+  }
+
+  window.LensStorage = {
+    createDefaultState,
+    loadForUser,
+    saveForUser,
+    saveLocal
+  };
 })();

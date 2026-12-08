@@ -9,6 +9,7 @@
   const TABLE_NAME = 'lens_state';
   const SESSION_TABLE_NAME = 'wear_sessions';
   const DAILY_RESET_TABLE_NAME = 'wear_daily_resets';
+  const DAILY_RESET_KEY_PREFIX = 'lens-care-daily-resets-v1:';
 
   function createDefaultState() {
     return {
@@ -193,6 +194,23 @@
       throw new Error('Supabaseにログインしていません。');
     }
 
+    // 先に端末にも保存し、クラウド設定に問題があってもリセットを失わないようにします。
+    const key = `${DAILY_RESET_KEY_PREFIX}${user.id}`;
+    let localResets = [];
+    try {
+      localResets = JSON.parse(localStorage.getItem(key) || '[]');
+      if (!Array.isArray(localResets)) localResets = [];
+    } catch (_) {
+      localResets = [];
+    }
+    localResets = localResets.filter((item) => item.wearDate !== wearDate);
+    localResets.push({ wearDate, resetAt });
+    try {
+      localStorage.setItem(key, JSON.stringify(localResets));
+    } catch (error) {
+      console.warn('端末内に日別リセットを保存できませんでした。', error);
+    }
+
     const { error } = await window.lensSupabase
       .from(DAILY_RESET_TABLE_NAME)
       .upsert({
@@ -209,17 +227,31 @@
       throw new Error('Supabaseにログインしていません。');
     }
 
+    const localKey = `${DAILY_RESET_KEY_PREFIX}${user.id}`;
+    let localResets = [];
+    try {
+      localResets = JSON.parse(localStorage.getItem(localKey) || '[]');
+      if (!Array.isArray(localResets)) localResets = [];
+    } catch (_) {
+      localResets = [];
+    }
+
     const { data, error } = await window.lensSupabase
       .from(DAILY_RESET_TABLE_NAME)
       .select('wear_date, reset_at')
       .eq('user_id', user.id)
       .gte('wear_date', sinceDate);
 
-    if (error) throw error;
-    return (data || []).map((row) => ({
+    if (error) {
+      console.warn('クラウドの日別リセットを読み込めません。端末内の記録を使います。', error);
+      return localResets.filter((item) => item.wearDate >= sinceDate);
+    }
+    const merged = new Map(localResets.map((item) => [item.wearDate, item]));
+    (data || []).forEach((row) => merged.set(row.wear_date, {
       wearDate: row.wear_date,
       resetAt: row.reset_at
     }));
+    return [...merged.values()].filter((item) => item.wearDate >= sinceDate);
   }
 
   window.LensStorage = {

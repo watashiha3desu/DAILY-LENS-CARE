@@ -187,7 +187,8 @@
     $('confirm-message').textContent = message;
     return new Promise((resolve) => {
       confirmationResolver = resolve;
-      $('confirm-dialog').showModal();
+      $('confirm-dialog').hidden = false;
+      $('confirm-yes').focus();
     });
   }
 
@@ -195,7 +196,7 @@
     const dialog = $('confirm-dialog');
     const resolve = confirmationResolver;
     confirmationResolver = null;
-    if (dialog.open) dialog.close();
+    dialog.hidden = true;
     if (resolve) resolve(answer);
   }
 
@@ -451,29 +452,28 @@
       activeSegment = { startedAt: started.toISOString(), endedAt: now.toISOString(), durationMs };
     }
 
-    try {
-      if (activeSegment) await window.LensStorage.saveWearSession(activeSegment, activeUser);
-      await window.LensStorage.saveDailyReset(dateKey(now), now.toISOString(), activeUser);
-    } catch (error) {
-      console.error('着用時間のリセットを保存できませんでした。', error);
-      showFeedback('リセットを保存できませんでした。通信状態とSupabaseの履歴テーブルを確認してください。', true);
-      return;
-    }
-
+    // 先に画面とこの端末の記録を更新します。クラウド通信に失敗しても、ボタン操作が無反応に見えないようにします。
+    const reset = { wearDate: dateKey(now), resetAt: now.toISOString() };
+    wearDailyResets = [...wearDailyResets.filter((item) => item.wearDate !== reset.wearDate), reset];
     if (activeSegment) {
       state.totalWearMs += activeSegment.durationMs;
       state.wearStartedAt = now.toISOString();
+      wearSessions = [...wearSessions.filter((item) => item.startedAt !== activeSegment.startedAt), activeSegment];
     }
     state.todayWearMs = 0;
-    state.wearDate = dateKey(now);
-    await refreshWearSessions(activeUser);
-    // 読み直しに失敗した場合も、確認済みのリセットはこの画面に反映します。
-    wearDailyResets = [
-      ...wearDailyResets.filter((reset) => reset.wearDate !== state.wearDate),
-      { wearDate: state.wearDate, resetAt: now.toISOString() }
-    ];
+    state.wearDate = reset.wearDate;
     render();
-    await saveToCloud('本日の着用時間と今日のグラフをリセットしました。');
+
+    try {
+      await window.LensStorage.saveDailyReset(reset.wearDate, reset.resetAt, activeUser);
+      if (activeSegment) await window.LensStorage.saveWearSession(activeSegment, activeUser);
+      await window.LensStorage.saveForUser(state, activeUser);
+      showFeedback('本日の着用時間と今日のグラフをリセットしました。');
+    } catch (error) {
+      console.error('リセットのクラウド保存に失敗しました。', error);
+      window.LensStorage.saveLocal(state, activeUser);
+      showFeedback('画面とこの端末ではリセットしましたが、クラウドには保存できませんでした。Supabaseで wear_daily_resets テーブルとRLSを設定し、通信を確認してください。', true);
+    }
   });
 
   $('reset-opened').addEventListener('click', async () => {
@@ -488,9 +488,8 @@
 
   $('confirm-yes').addEventListener('click', () => finishConfirmation(true));
   $('confirm-no').addEventListener('click', () => finishConfirmation(false));
-  $('confirm-dialog').addEventListener('cancel', (event) => {
-    event.preventDefault();
-    finishConfirmation(false);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !$('confirm-dialog').hidden) finishConfirmation(false);
   });
 
   window.addEventListener('lens-auth-state', handleAuthState);

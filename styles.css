@@ -77,8 +77,9 @@ h1 { margin-bottom: 7px; font-size: clamp(1.6rem, 5vw, 2.15rem); letter-spacing:
 .chart-message { min-height: 1.4em; margin: 12px 0 0; color: var(--muted); font-size: .76rem; }
 .chart-message.is-error { color: var(--red); }
 .chart-note { margin: 6px 0 0; color: var(--muted); font-size: .72rem; line-height: 1.55; }
-.confirm-dialog { width: min(100% - 32px, 420px); border: 1px solid var(--line); border-radius: 18px; padding: 24px; color: var(--ink); background: var(--paper); box-shadow: 0 20px 60px #13291f35; }
-.confirm-dialog::backdrop { background: #14231dc0; }
+.confirm-overlay { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: #14231dc0; }
+.confirm-overlay[hidden] { display: none !important; }
+.confirm-dialog { width: min(100%, 420px); border: 1px solid var(--line); border-radius: 18px; padding: 24px; color: var(--ink); background: var(--paper); box-shadow: 0 20px 60px #13291f35; }
 .confirm-dialog h2 { margin: 0 0 10px; font-size: 1.1rem; }
 .confirm-dialog p { margin: 0; color: var(--muted); font-size: .9rem; line-height: 1.65; }
 .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; }

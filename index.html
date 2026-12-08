@@ -124,14 +124,16 @@
     <footer><span>レンズの記録はアカウントごとにSupabaseへ保存されます。</span><span>ESP32通信なし</span></footer>
     </div>
 
-    <dialog class="confirm-dialog" id="confirm-dialog" aria-labelledby="confirm-heading" aria-describedby="confirm-message">
-      <h2 id="confirm-heading">確認</h2>
-      <p id="confirm-message"></p>
-      <div class="confirm-actions">
-        <button class="button button-secondary" id="confirm-no" type="button">いいえ</button>
-        <button class="button button-primary" id="confirm-yes" type="button">はい</button>
-      </div>
-    </dialog>
+    <div class="confirm-overlay" id="confirm-dialog" hidden>
+      <section class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-heading" aria-describedby="confirm-message">
+        <h2 id="confirm-heading">確認</h2>
+        <p id="confirm-message"></p>
+        <div class="confirm-actions">
+          <button class="button button-secondary" id="confirm-no" type="button">いいえ</button>
+          <button class="button button-primary" id="confirm-yes" type="button">はい</button>
+        </div>
+      </section>
+    </div>
   </main>
 </body>
 </html>

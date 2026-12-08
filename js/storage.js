@@ -8,6 +8,7 @@
   const USER_KEY_PREFIX = 'lens-care-user-v1:';
   const TABLE_NAME = 'lens_state';
   const SESSION_TABLE_NAME = 'wear_sessions';
+  const DAILY_RESET_TABLE_NAME = 'wear_daily_resets';
 
   function createDefaultState() {
     return {
@@ -187,12 +188,48 @@
     }));
   }
 
+  async function saveDailyReset(wearDate, resetAt, user) {
+    if (!window.lensSupabase || !user?.id) {
+      throw new Error('Supabaseにログインしていません。');
+    }
+
+    const { error } = await window.lensSupabase
+      .from(DAILY_RESET_TABLE_NAME)
+      .upsert({
+        user_id: user.id,
+        wear_date: wearDate,
+        reset_at: resetAt
+      }, { onConflict: 'user_id,wear_date' });
+
+    if (error) throw error;
+  }
+
+  async function loadDailyResets(user, sinceDate) {
+    if (!window.lensSupabase || !user?.id) {
+      throw new Error('Supabaseにログインしていません。');
+    }
+
+    const { data, error } = await window.lensSupabase
+      .from(DAILY_RESET_TABLE_NAME)
+      .select('wear_date, reset_at')
+      .eq('user_id', user.id)
+      .gte('wear_date', sinceDate);
+
+    if (error) throw error;
+    return (data || []).map((row) => ({
+      wearDate: row.wear_date,
+      resetAt: row.reset_at
+    }));
+  }
+
   window.LensStorage = {
     createDefaultState,
     loadForUser,
     saveForUser,
     saveLocal,
     saveWearSession,
-    loadWearSessions
+    loadWearSessions,
+    saveDailyReset,
+    loadDailyResets
   };
 })();

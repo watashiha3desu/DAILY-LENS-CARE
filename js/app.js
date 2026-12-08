@@ -5,7 +5,9 @@
   let loadingUserId = null;
   let loadToken = 0;
   let wearSessions = [];
+  let wearDailyResets = [];
   let wearHistoryError = null;
+  let confirmationResolver = null;
   const $ = (id) => document.getElementById(id);
   const elements = {
     today: $('today-label'), statusCard: document.querySelector('.status-card'),
@@ -83,6 +85,10 @@
       return day;
     });
     const totals = new Map(dates.map((day) => [dateKey(day), 0]));
+    const resetTimes = new Map(wearDailyResets.map((reset) => [
+      reset.wearDate,
+      new Date(reset.resetAt).getTime()
+    ]));
     const activeStartMs = state.isWearing && state.wearStartedAt
       ? new Date(state.wearStartedAt).getTime() : null;
     // 保存処理が途中で失敗しても、進行中セッションと同じ履歴行を二重計上しません。
@@ -105,7 +111,10 @@
         nextMidnight.setHours(24, 0, 0, 0);
         const segmentEnd = Math.min(end, nextMidnight.getTime());
         const key = dateKey(cursorDate);
-        if (totals.has(key)) totals.set(key, totals.get(key) + segmentEnd - cursor);
+        const visibleStart = Math.max(cursor, resetTimes.get(key) || 0);
+        if (totals.has(key) && segmentEnd > visibleStart) {
+          totals.set(key, totals.get(key) + segmentEnd - visibleStart);
+        }
         cursor = segmentEnd;
       }
     }
@@ -141,7 +150,7 @@
     }
 
     if (wearHistoryError) {
-      elements.chartMessage.textContent = '着用履歴を読み込めません。Supabaseで wear_sessions テーブルとRLSを設定してください。';
+      elements.chartMessage.textContent = '着用履歴を読み込めません。Supabaseで wear_sessions と wear_daily_resets のテーブルおよびRLSを設定してください。';
       elements.chartMessage.classList.add('is-error');
     } else {
       elements.chartMessage.textContent = '装着セッションを日付ごとに集計しています。';
@@ -151,11 +160,18 @@
 
   async function refreshWearSessions(user) {
     try {
-      wearSessions = await window.LensStorage.loadWearSessions(user, chartStartDate().toISOString());
+      const chartStart = chartStartDate();
+      const [sessions, resets] = await Promise.all([
+        window.LensStorage.loadWearSessions(user, chartStart.toISOString()),
+        window.LensStorage.loadDailyResets(user, dateKey(chartStart))
+      ]);
+      wearSessions = sessions;
+      wearDailyResets = resets;
       wearHistoryError = null;
     } catch (error) {
       console.error('着用履歴を読み込めませんでした。', error);
       wearSessions = [];
+      wearDailyResets = [];
       wearHistoryError = error;
     }
     renderWearChart();
@@ -165,6 +181,22 @@
     const feedback = $('settings-feedback');
     feedback.textContent = message;
     feedback.classList.toggle('is-error', isError);
+  }
+
+  function requestConfirmation(message) {
+    $('confirm-message').textContent = message;
+    return new Promise((resolve) => {
+      confirmationResolver = resolve;
+      $('confirm-dialog').showModal();
+    });
+  }
+
+  function finishConfirmation(answer) {
+    const dialog = $('confirm-dialog');
+    const resolve = confirmationResolver;
+    confirmationResolver = null;
+    if (dialog.open) dialog.close();
+    if (resolve) resolve(answer);
   }
 
   function formatDate(date) {
@@ -407,38 +439,58 @@
 
   $('reset-wear').addEventListener('click', async () => {
     if (!stateReady) return;
+    const confirmed = await requestConfirmation('本日の着用時間と今日のグラフをリセットしますか？');
+    if (!confirmed) return;
+
     const now = new Date();
     // 装着中に手動リセットした場合も、直前までの区間を履歴に残してから計測し直します。
+    let activeSegment = null;
     if (state.isWearing && state.wearStartedAt) {
       const started = new Date(state.wearStartedAt);
       const durationMs = Math.max(0, now.getTime() - started.getTime());
-      try {
-        await window.LensStorage.saveWearSession({
-          startedAt: started.toISOString(),
-          endedAt: now.toISOString(),
-          durationMs
-        }, activeUser);
-        await refreshWearSessions(activeUser);
-      } catch (error) {
-        console.error('装着履歴を保存できませんでした。', error);
-        showFeedback('装着履歴を保存できませんでした。通信状態と wear_sessions の設定を確認してください。', true);
-        return;
-      }
-      state.totalWearMs += durationMs;
+      activeSegment = { startedAt: started.toISOString(), endedAt: now.toISOString(), durationMs };
+    }
+
+    try {
+      if (activeSegment) await window.LensStorage.saveWearSession(activeSegment, activeUser);
+      await window.LensStorage.saveDailyReset(dateKey(now), now.toISOString(), activeUser);
+    } catch (error) {
+      console.error('着用時間のリセットを保存できませんでした。', error);
+      showFeedback('リセットを保存できませんでした。通信状態とSupabaseの履歴テーブルを確認してください。', true);
+      return;
+    }
+
+    if (activeSegment) {
+      state.totalWearMs += activeSegment.durationMs;
       state.wearStartedAt = now.toISOString();
     }
     state.todayWearMs = 0;
     state.wearDate = dateKey(now);
+    await refreshWearSessions(activeUser);
+    // 読み直しに失敗した場合も、確認済みのリセットはこの画面に反映します。
+    wearDailyResets = [
+      ...wearDailyResets.filter((reset) => reset.wearDate !== state.wearDate),
+      { wearDate: state.wearDate, resetAt: now.toISOString() }
+    ];
     render();
-    await saveToCloud('本日の着用時間をリセットしてSupabaseに保存しました。');
+    await saveToCloud('本日の着用時間と今日のグラフをリセットしました。');
   });
 
   $('reset-opened').addEventListener('click', async () => {
     if (!stateReady) return;
+    const confirmed = await requestConfirmation('開封日時をリセットしますか？交換期限の表示も未記録に戻ります。');
+    if (!confirmed) return;
     state.openedAt = null;
     elements.openedInput.value = '';
     render();
     await saveToCloud('開封日時をリセットしてSupabaseに保存しました。');
+  });
+
+  $('confirm-yes').addEventListener('click', () => finishConfirmation(true));
+  $('confirm-no').addEventListener('click', () => finishConfirmation(false));
+  $('confirm-dialog').addEventListener('cancel', (event) => {
+    event.preventDefault();
+    finishConfirmation(false);
   });
 
   window.addEventListener('lens-auth-state', handleAuthState);

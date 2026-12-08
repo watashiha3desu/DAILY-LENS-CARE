@@ -7,6 +7,7 @@
   const LEGACY_OWNER_KEY = 'lens-care-legacy-owner-v1';
   const USER_KEY_PREFIX = 'lens-care-user-v1:';
   const TABLE_NAME = 'lens_state';
+  const SESSION_TABLE_NAME = 'wear_sessions';
 
   function createDefaultState() {
     return {
@@ -147,10 +148,51 @@
     return writeLocal(normalizeState(state), userCacheKey(user.id));
   }
 
+  async function saveWearSession(session, user) {
+    if (!window.lensSupabase || !user?.id) {
+      throw new Error('Supabaseにログインしていません。');
+    }
+
+    const payload = {
+      user_id: user.id,
+      started_at: session.startedAt,
+      ended_at: session.endedAt,
+      duration_ms: Math.max(0, Math.round(session.durationMs))
+    };
+    // user_idとstarted_atの組み合わせでupsertし、再試行でも同じセッションを二重登録しません。
+    const { error } = await window.lensSupabase
+      .from(SESSION_TABLE_NAME)
+      .upsert(payload, { onConflict: 'user_id,started_at' });
+
+    if (error) throw error;
+  }
+
+  async function loadWearSessions(user, since) {
+    if (!window.lensSupabase || !user?.id) {
+      throw new Error('Supabaseにログインしていません。');
+    }
+
+    const { data, error } = await window.lensSupabase
+      .from(SESSION_TABLE_NAME)
+      .select('started_at, ended_at, duration_ms')
+      .eq('user_id', user.id)
+      .gte('ended_at', since)
+      .order('started_at', { ascending: true });
+
+    if (error) throw error;
+    return (data || []).map((row) => ({
+      startedAt: row.started_at,
+      endedAt: row.ended_at,
+      durationMs: Number(row.duration_ms) || 0
+    }));
+  }
+
   window.LensStorage = {
     createDefaultState,
     loadForUser,
     saveForUser,
-    saveLocal
+    saveLocal,
+    saveWearSession,
+    loadWearSessions
   };
 })();

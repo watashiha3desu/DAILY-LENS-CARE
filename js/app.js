@@ -4,6 +4,8 @@
   let stateReady = false;
   let loadingUserId = null;
   let loadToken = 0;
+  let wearSessions = [];
+  let wearHistoryError = null;
   const $ = (id) => document.getElementById(id);
   const elements = {
     today: $('today-label'), statusCard: document.querySelector('.status-card'),
@@ -12,7 +14,8 @@
     expiry: $('expiry-date'), opened: $('opened-date'), wearTime: $('wear-time'),
     wearLimitCopy: $('wear-limit-copy'), progress: $('wear-progress'),
     openedInput: $('opened-at-input'), cycleInput: $('cycle-days-input'),
-    limitInput: $('wear-limit-input')
+    limitInput: $('wear-limit-input'), chart: $('wear-chart'),
+    chartMessage: $('wear-chart-message')
   };
 
   // 日付入力欄で使う「YYYY-MM-DDTHH:mm」形式に変換します（端末の現地時刻）。
@@ -34,7 +37,8 @@
   // 日付が変わったら「本日の累積」を新しい日に引き継がないようにします。
   function rollToToday() {
     const today = dateKey(new Date());
-    if (state.wearDate !== today) {
+    // 装着中は日付が変わっても表示を維持し、取り外した時点で新しい日に切り替えます。
+    if (state.wearDate !== today && !state.isWearing) {
       state.todayWearMs = 0;
       state.wearDate = today;
     }
@@ -44,8 +48,8 @@
     let activeMs = 0;
     if (state.isWearing && state.wearStartedAt) {
       const started = new Date(state.wearStartedAt).getTime();
-      // 前日から装着中でも、今日の上限判定には今日に入ってからの時間だけ加えます。
-      activeMs = Math.max(0, Date.now() - Math.max(started, startOfToday().getTime()));
+      // 日をまたいで装着中の間は、取り外すまで連続時間を表示し続けます。
+      activeMs = Math.max(0, Date.now() - started);
     }
     return state.todayWearMs + activeMs;
   }
@@ -55,6 +59,106 @@
     const minutes = Math.floor(seconds / 60);
     const hours = Math.floor(minutes / 60);
     return `${hours}時間 ${minutes % 60}分 ${seconds % 60}秒`;
+  }
+
+  function chartStartDate() {
+    const start = startOfToday();
+    start.setDate(start.getDate() - 6);
+    return start;
+  }
+
+  function formatChartDuration(ms) {
+    const minutes = Math.floor(Math.max(0, ms) / 60000);
+    const hours = Math.floor(minutes / 60);
+    if (hours) return `${hours}時間${minutes % 60 ? ` ${minutes % 60}分` : ''}`;
+    if (minutes) return `${minutes}分`;
+    return ms > 0 ? '1分未満' : '0分';
+  }
+
+  function renderWearChart(now = new Date()) {
+    const start = chartStartDate();
+    const dates = Array.from({ length: 7 }, (_, index) => {
+      const day = new Date(start);
+      day.setDate(start.getDate() + index);
+      return day;
+    });
+    const totals = new Map(dates.map((day) => [dateKey(day), 0]));
+    const activeStartMs = state.isWearing && state.wearStartedAt
+      ? new Date(state.wearStartedAt).getTime() : null;
+    // 保存処理が途中で失敗しても、進行中セッションと同じ履歴行を二重計上しません。
+    const sessions = wearSessions.filter((session) =>
+      activeStartMs === null || new Date(session.startedAt).getTime() !== activeStartMs
+    );
+    if (state.isWearing && state.wearStartedAt) {
+      sessions.push({ startedAt: state.wearStartedAt, endedAt: now.toISOString() });
+    }
+
+    for (const session of sessions) {
+      const originalStart = new Date(session.startedAt).getTime();
+      const end = new Date(session.endedAt).getTime();
+      if (!Number.isFinite(originalStart) || !Number.isFinite(end) || end <= originalStart) continue;
+
+      let cursor = Math.max(originalStart, start.getTime());
+      while (cursor < end) {
+        const cursorDate = new Date(cursor);
+        const nextMidnight = new Date(cursorDate);
+        nextMidnight.setHours(24, 0, 0, 0);
+        const segmentEnd = Math.min(end, nextMidnight.getTime());
+        const key = dateKey(cursorDate);
+        if (totals.has(key)) totals.set(key, totals.get(key) + segmentEnd - cursor);
+        cursor = segmentEnd;
+      }
+    }
+
+    elements.chart.replaceChildren();
+    const maxMs = Math.max(8 * 60 * 60 * 1000, ...totals.values());
+    const today = dateKey(now);
+    for (const day of dates) {
+      const key = dateKey(day);
+      const ms = totals.get(key);
+      const column = document.createElement('div');
+      column.className = 'chart-column';
+      column.setAttribute('role', 'listitem');
+      column.setAttribute('aria-label', `${day.getMonth() + 1}月${day.getDate()}日：${formatChartDuration(ms)}`);
+
+      const value = document.createElement('span');
+      value.className = 'chart-value';
+      value.textContent = formatChartDuration(ms);
+
+      const track = document.createElement('div');
+      track.className = 'chart-track';
+      track.setAttribute('aria-hidden', 'true');
+      const bar = document.createElement('span');
+      bar.className = `chart-bar${key === today ? ' is-today' : ''}`;
+      bar.style.height = `${ms > 0 ? Math.max(3, Math.min(100, ms / maxMs * 100)) : 0}%`;
+      track.append(bar);
+
+      const label = document.createElement('span');
+      label.className = 'chart-date';
+      label.textContent = `${day.getMonth() + 1}/${day.getDate()}`;
+      column.append(value, track, label);
+      elements.chart.append(column);
+    }
+
+    if (wearHistoryError) {
+      elements.chartMessage.textContent = '着用履歴を読み込めません。Supabaseで wear_sessions テーブルとRLSを設定してください。';
+      elements.chartMessage.classList.add('is-error');
+    } else {
+      elements.chartMessage.textContent = '装着セッションを日付ごとに集計しています。';
+      elements.chartMessage.classList.remove('is-error');
+    }
+  }
+
+  async function refreshWearSessions(user) {
+    try {
+      wearSessions = await window.LensStorage.loadWearSessions(user, chartStartDate().toISOString());
+      wearHistoryError = null;
+    } catch (error) {
+      console.error('着用履歴を読み込めませんでした。', error);
+      wearSessions = [];
+      wearHistoryError = error;
+    }
+    renderWearChart();
   }
 
   function showFeedback(message, isError = false) {
@@ -163,6 +267,7 @@
     elements.progress.classList.toggle('is-warning', percent >= 75 && percent < 100);
     elements.progress.classList.toggle('is-danger', percent >= 100);
     renderAlerts(now, wornMs);
+    renderWearChart(now);
     window.LensStorage.saveLocal(state, activeUser);
   }
 
@@ -215,8 +320,10 @@
     try {
       state = await window.LensStorage.loadForUser(user);
       if (thisLoad !== loadToken) return;
+      await refreshWearSessions(user);
+      if (thisLoad !== loadToken) return;
       populateSettings();
-      $('account-email').textContent = user.email || 'ログイン中';
+      $('account-email').textContent = user.is_anonymous ? 'ゲスト（この端末のみ）' : (user.email || 'ログイン中');
       stateReady = true;
       loadingUserId = null;
       $('auth-logout-button').hidden = true;
@@ -236,20 +343,39 @@
 
   elements.toggle.addEventListener('click', async () => {
     if (!stateReady) return;
-    rollToToday();
     if (state.isWearing && state.wearStartedAt) {
-      // 日付をまたいだ装着分は、本日分と前日分に分けて計算します。
       const started = new Date(state.wearStartedAt);
       const now = new Date();
-      const todayStart = startOfToday();
-      const todayPart = Math.max(0, now.getTime() - Math.max(started.getTime(), todayStart.getTime()));
-      state.todayWearMs += todayPart;
-      state.totalWearMs += Math.max(0, now.getTime() - started.getTime());
+      const durationMs = Math.max(0, now.getTime() - started.getTime());
+      try {
+        await window.LensStorage.saveWearSession({
+          startedAt: started.toISOString(),
+          endedAt: now.toISOString(),
+          durationMs
+        }, activeUser);
+        await refreshWearSessions(activeUser);
+      } catch (error) {
+        console.error('装着セッションを保存できませんでした。', error);
+        showFeedback('装着履歴を保存できませんでした。通信状態と wear_sessions の設定を確認してください。', true);
+        return;
+      }
+
+      state.totalWearMs += durationMs;
+      const today = dateKey(now);
+      if (dateKey(started) !== today || state.wearDate !== today) {
+        // 日をまたいだセッションはグラフへ日別に記録し、取り外した時点で表示を新しい日に戻します。
+        state.todayWearMs = 0;
+        state.wearDate = today;
+      } else {
+        state.todayWearMs += durationMs;
+      }
       state.isWearing = false;
       state.wearStartedAt = null;
     } else {
+      rollToToday();
       state.isWearing = true;
       state.wearStartedAt = new Date().toISOString();
+      state.wearDate = dateKey(new Date());
     }
     render();
     await saveToCloud('着脱状態をクラウドに保存しました。');
@@ -282,9 +408,23 @@
   $('reset-wear').addEventListener('click', async () => {
     if (!stateReady) return;
     const now = new Date();
-    // 計測中にリセットしても、それまでの時間は累積記録へ残します。
+    // 装着中に手動リセットした場合も、直前までの区間を履歴に残してから計測し直します。
     if (state.isWearing && state.wearStartedAt) {
-      state.totalWearMs += Math.max(0, now.getTime() - new Date(state.wearStartedAt).getTime());
+      const started = new Date(state.wearStartedAt);
+      const durationMs = Math.max(0, now.getTime() - started.getTime());
+      try {
+        await window.LensStorage.saveWearSession({
+          startedAt: started.toISOString(),
+          endedAt: now.toISOString(),
+          durationMs
+        }, activeUser);
+        await refreshWearSessions(activeUser);
+      } catch (error) {
+        console.error('装着履歴を保存できませんでした。', error);
+        showFeedback('装着履歴を保存できませんでした。通信状態と wear_sessions の設定を確認してください。', true);
+        return;
+      }
+      state.totalWearMs += durationMs;
       state.wearStartedAt = now.toISOString();
     }
     state.todayWearMs = 0;
